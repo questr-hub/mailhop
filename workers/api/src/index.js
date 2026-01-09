@@ -48,6 +48,7 @@
  * - allow_plus is an integer 0/1.
  * - D1 binding must be exposed as `env.DB` in wrangler local config.
  * - API auth is controlled by `env.MAILHOP_API_KEY` (secret).
+ *   Set ALLOW_UNAUTHENTICATED or MAILHOP_ALLOW_NO_AUTH to allow no-auth mode.
  */
 
 /// ─────────────────────────────────────────────────────────────────────────────
@@ -59,20 +60,38 @@
  * -----------------------
  * Enforces a simple Bearer token check:
  *
- *   - If env.MAILHOP_API_KEY is NOT set → no auth required (dev mode).
- *   - If it IS set → require:
+ *   - If env.MAILHOP_API_KEY is NOT set → require explicit allow flag
+ *     (ALLOW_UNAUTHENTICATED or MAILHOP_ALLOW_NO_AUTH) to skip auth.
+ *   - If key is set → require:
  *         Authorization: Bearer <MAILHOP_API_KEY>
  */
 function checkAuth(request, env) {
   const requiredKey = env.MAILHOP_API_KEY;
+  const allowNoAuth =
+    env.ALLOW_UNAUTHENTICATED === "true" ||
+    env.ALLOW_UNAUTHENTICATED === "1" ||
+    env.MAILHOP_ALLOW_NO_AUTH === "true" ||
+    env.MAILHOP_ALLOW_NO_AUTH === "1";
 
-  // If no key configured, skip auth (useful for local dev).
-  if (!requiredKey) return true;
+  // If no key configured, allow only when explicitly opted in.
+  if (!requiredKey && allowNoAuth) return { ok: true };
+  if (!requiredKey) {
+    return {
+      ok: false,
+      response: new Response(
+        "MAILHOP_API_KEY is not configured. Set MAILHOP_API_KEY or enable ALLOW_UNAUTHENTICATED/MAILHOP_ALLOW_NO_AUTH to bypass auth.",
+        {
+          status: 500,
+          headers: { "content-type": "text/plain" },
+        }
+      ),
+    };
+  }
 
   const authHeader = request.headers.get("authorization") || "";
   const expected = `Bearer ${requiredKey}`;
 
-  return authHeader === expected;
+  return { ok: authHeader === expected };
 }
 
 /// ─────────────────────────────────────────────────────────────────────────────
@@ -324,6 +343,7 @@ export default {
    * The `env` parameter contains:
    *   - env.DB               → D1 binding (SQLite)
    *   - env.MAILHOP_API_KEY  → optional API auth secret
+   *   - env.ALLOW_UNAUTHENTICATED / env.MAILHOP_ALLOW_NO_AUTH → allow no-auth mode
    */
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -334,7 +354,11 @@ export default {
     }
 
     // Authentication check for all non-preflight routes.
-    if (!checkAuth(request, env)) {
+    const authResult = checkAuth(request, env);
+    if (!authResult.ok) {
+      if (authResult.response) {
+        return authResult.response;
+      }
       return new Response("Unauthorized", {
         status: 401,
         headers: { "content-type": "text/plain" },
