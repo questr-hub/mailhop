@@ -15,5 +15,32 @@
       "database_name": "mailhop-db",
       "database_id": "<YOUR_D1_DATABASE_ID>"
     }
-  ]
+  ],
+
+  "vars": {
+    // Required for production unless MAILHOP_AUTH_DISABLED=1
+    "MAILHOP_API_KEY_ADMIN": "<ADMIN_TOKEN>",
+    "MAILHOP_API_KEY_READONLY": "<READONLY_TOKEN>",
+
+    // Optional: allowlist CORS origins (comma-separated)
+    "MAILHOP_CORS_ORIGINS": "https://your-dashboard.example",
+
+    // Optional: request limits
+    "MAILHOP_MAX_BODY_BYTES": "16384",
+    "MAILHOP_MAX_NOTES_CHARS": "500",
+    "MAILHOP_MAX_LOGS_LIMIT": "200",
+
+    // Optional: rate limits (best-effort per instance)
+    "MAILHOP_RATE_LIMIT_MAX": "120",
+    "MAILHOP_RATE_LIMIT_WINDOW_MS": "60000",
+    "MAILHOP_AUTH_FAIL_LIMIT": "20",
+    "MAILHOP_AUTH_FAIL_WINDOW_MS": "300000",
+
+    // Optional: logs redaction
+    "MAILHOP_LOGS_REDACT": "1",
+    "MAILHOP_LOGS_INCLUDE_RAW": "0",
+
+    // Development override: disable auth entirely
+    "MAILHOP_AUTH_DISABLED": "0"
+  }
 }

@@ -47,6 +47,8 @@ function norm(s) {
   return (s || "").trim().toLowerCase();
 }
 
+const MAX_EMAIL_CHARS = 254;
+
 /**
  * Get the domain this worker is responsible for.
  * - Comes from Wrangler vars: env.DOMAIN
@@ -63,6 +65,9 @@ function getDomain(env) {
  */
 function splitAddress(raw) {
   const full = norm(raw);
+  if (!full || full.length > MAX_EMAIL_CHARS) {
+    return { local: "", domain: "", full };
+  }
   const at = full.lastIndexOf("@");
   if (at < 1) {
     return { local: "", domain: "", full };
@@ -139,6 +144,10 @@ export default {
    * @param {Object} env          - environment bindings (D1, vars, etc.)
    */
   async email(message, env) {
+    if (!env || !env.DB) {
+      await message.setReject("550 Internal configuration error");
+      return;
+    }
     // Basic metadata we’ll reuse in all logs
     const rcpt = splitAddress(message.to);
     const domain = getDomain(env);

@@ -37,14 +37,14 @@ Then edit each `wrangler.local.jsonc` to include your:
 
 ```bash
 export MAILHOP_API_URL="http://localhost:8787"
-export MAILHOP_API_TOKEN="your-secret-api-key"
+export MAILHOP_API_TOKEN="your-admin-or-readonly-api-key"
 export MAILHOP_ROOT="$HOME/proj/mailhop"
 ```
 
 - `MAILHOP_API_URL` → base URL of your Mailhop **API Worker**
   - Local development: `http://localhost:8787` (Wrangler dev)
   - Production: your deployed Cloudflare Worker URL (e.g. `https://mailhop-api.example.workers.dev`)
-- `MAILHOP_API_TOKEN` → must match the `MAILHOP_API_KEY` secret in your Cloudflare Worker
+- `MAILHOP_API_TOKEN` → must match `MAILHOP_API_KEY_ADMIN` or `MAILHOP_API_KEY_READONLY` in your API Worker
 - `MAILHOP_ROOT` → path to your Mailhop project root (default: current directory)
 
 ### 4. Run preflight checks
@@ -109,19 +109,33 @@ Mailhop requires environment variables for the CLI to connect to your **API Work
 
 ```bash
 export MAILHOP_API_URL="https://mailhop-api.example.workers.dev"
-export MAILHOP_API_TOKEN="your-secret-api-key"
+export MAILHOP_API_TOKEN="your-admin-or-readonly-api-key"
 ```
 
 - **MAILHOP_API_URL** → the base URL of your *Mailhop API Worker*
   (This is the URL Cloudflare assigns when you deploy the API Worker.)
   Example: `https://mailhop-api.example.workers.dev`
 
-- **MAILHOP_API_TOKEN** → must match the secret key (`MAILHOP_API_KEY`) set in your API Worker
+- **MAILHOP_API_TOKEN** → must match the secret key set in your API Worker
+  (`MAILHOP_API_KEY_ADMIN` or `MAILHOP_API_KEY_READONLY`).
   To set it in Cloudflare, run:
   ```bash
   cd workers/api
-  wrangler secret put MAILHOP_API_KEY --config wrangler.local.jsonc
+  wrangler secret put MAILHOP_API_KEY_ADMIN --config wrangler.local.jsonc
+  wrangler secret put MAILHOP_API_KEY_READONLY --config wrangler.local.jsonc
   ```
+
+⚠️  **Auth behavior:** API auth is **required** unless you explicitly set
+`MAILHOP_AUTH_DISABLED=1` in your worker config. Use this only for local dev.
+
+### CORS (Optional)
+
+If you are building a browser-based dashboard, configure CORS allowlist in the
+API worker using a comma-separated list of origins:
+
+```bash
+MAILHOP_CORS_ORIGINS="https://dashboard.example.com,https://admin.example.com"
+```
 
 > You do **not** need to configure an environment variable for the Email Worker — Cloudflare automatically routes incoming email to it once your MX records are configured.
 

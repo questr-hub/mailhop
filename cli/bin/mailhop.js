@@ -2,7 +2,7 @@
 
 /**
  * Mailhop CLI
- * ===========
+ * ==========
  * This CLI talks to the Mailhop API (Cloudflare Worker) and also provides
  * some developer helpers for working with the Workers themselves.
  *
@@ -17,7 +17,7 @@
  *   preflight        → Check local Worker configs (API + email)
  *   deploy-all       → Deploy both Workers via wrangler
  *
- * This file is an ES module because package.json has `"type": "module"`,
+ * This file is an ES module because package.json has "type": "module",
  * so we use `import` instead of `require`.
  */
 
@@ -35,7 +35,7 @@
  *   MAILHOP_API_TOKEN
  *     - Optional Bearer token sent as:
  *         Authorization: Bearer <MAILHOP_API_TOKEN>
- *     - Must match MAILHOP_API_KEY secret stored in the Worker (if used).
+ *     - Must match MAILHOP_API_KEY_ADMIN or MAILHOP_API_KEY_READONLY in the Worker.
  *
  *   MAILHOP_ROOT
  *     - Used only by dev helpers (preflight / deploy-all).
@@ -47,34 +47,15 @@ const API_URL = process.env.MAILHOP_API_URL || "http://localhost:8787";
 const API_TOKEN = process.env.MAILHOP_API_TOKEN || "";
 const MAILHOP_ROOT = process.env.MAILHOP_ROOT || process.cwd();
 
-/**
- * Built-in Node modules used:
- *  - child_process.exec: to run wrangler commands in preflight/deploy-all
- *  - fs/promises: to check for and read wrangler.local.jsonc files
- *  - path: to build cross-platform paths for workers/api and workers/email
- */
-
-import { exec as execCallback } from "node:child_process";
-import { promisify } from "node:util";
+import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 
-// Promisified exec so we can `await` shell commands.
-const exec = promisify(execCallback);
+/// ────────────────────────────────────────────────────────────────
+/// Low-level helpers
+/// ────────────────────────────────────────────────────────────────
 
-/**
- * ────────────────────────────────────────────────────────────────
- * Low-level helpers
- * ────────────────────────────────────────────────────────────────
- */
-
-/**
- * Perform an HTTP request against the Mailhop API.
- * - Uses global fetch (available in Node 18+).
- * - Adds JSON headers and Authorization if MAILHOP_API_TOKEN is set.
- * - Throws a friendly Error if the response is not OK.
- */
-async function request(path, options = {}) {
+async function request(pathname, options = {}) {
   const headers = {
     "Content-Type": "application/json",
     ...(options.headers || {}),
@@ -84,13 +65,12 @@ async function request(path, options = {}) {
     headers["Authorization"] = `Bearer ${API_TOKEN}`;
   }
 
-  const response = await fetch(`${API_URL}${path}`, {
+  const response = await fetch(`${API_URL}${pathname}`, {
     ...options,
     headers,
   });
 
   if (!response.ok) {
-    // Try to extract a structured JSON error, fall back to raw text.
     let detail = "";
     try {
       const body = await response.json();
@@ -109,37 +89,46 @@ async function request(path, options = {}) {
   return response.json();
 }
 
-/**
- * Run a shell command.
- * - Used only for wrangler in preflight/deploy-all.
- * - Prints the command being run.
- * - Streams stdout/stderr to the user.
- * - Throws on non-zero exit.
- */
-async function runShellCommand(cmd, options = {}) {
-  console.log(`\n$ ${cmd}`);
-  try {
-    const { stdout, stderr } = await exec(cmd, {
+function runCommand(cmd, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    process.stdout.write(`\n$ ${[cmd, ...args].join(" ")}\n`);
+
+    const child = spawn(cmd, args, {
+      stdio: "inherit",
       ...options,
-      shell: true, // allows "cd ... && wrangler ..." style commands
     });
 
-    if (stdout) process.stdout.write(stdout);
-    if (stderr) process.stderr.write(stderr);
-  } catch (err) {
-    if (err.stdout) process.stdout.write(err.stdout);
-    if (err.stderr) process.stderr.write(err.stderr);
-    throw new Error(`Command failed: ${cmd}`);
-  }
+    child.on("error", (err) => reject(err));
+    child.on("exit", (code) => {
+      if (code === 0) return resolve();
+      reject(new Error(`Command failed: ${cmd} ${args.join(" ")}`));
+    });
+  });
 }
 
-/**
- * ────────────────────────────────────────────────────────────────
- * API-level commands (aliases, logs, etc.)
- * ────────────────────────────────────────────────────────────────
- */
+async function assertWorkerRoot() {
+  const apiDir = path.join(MAILHOP_ROOT, "workers", "api");
+  const emailDir = path.join(MAILHOP_ROOT, "workers", "email");
 
-/** List all aliases currently stored in the API. */
+  try {
+    const apiStat = await fs.stat(apiDir);
+    const emailStat = await fs.stat(emailDir);
+    if (!apiStat.isDirectory() || !emailStat.isDirectory()) {
+      throw new Error("workers/api or workers/email is not a directory");
+    }
+  } catch (err) {
+    throw new Error(
+      `MAILHOP_ROOT is invalid or missing workers/: ${MAILHOP_ROOT}`
+    );
+  }
+
+  return { apiDir, emailDir };
+}
+
+/// ────────────────────────────────────────────────────────────────
+/// API-level commands (aliases, logs, etc.)
+/// ────────────────────────────────────────────────────────────────
+
 async function listAliases() {
   const aliases = await request("/aliases");
 
@@ -149,12 +138,10 @@ async function listAliases() {
   }
 
   console.log("\nAliases:");
-  console.log("─".repeat(80));
+  console.log("-".repeat(80));
 
   for (const alias of aliases) {
-    const date = alias.created_at
-      ? new Date(alias.created_at * 1000)
-      : null;
+    const date = alias.created_at ? new Date(alias.created_at * 1000) : null;
 
     console.log(`${alias.address} → ${alias.forward_to}`);
     if (alias.notes) {
@@ -170,7 +157,6 @@ async function listAliases() {
   console.log(`Total: ${aliases.length} aliases`);
 }
 
-/** Find aliases that forward to a given destination address. */
 async function findByDestination(email) {
   const aliases = await request(
     `/aliases/by-destination?email=${encodeURIComponent(email)}`
@@ -182,7 +168,7 @@ async function findByDestination(email) {
   }
 
   console.log(`\nAliases forwarding to ${email}:`);
-  console.log("─".repeat(80));
+  console.log("-".repeat(80));
 
   for (const alias of aliases) {
     console.log(`  ${alias.address}`);
@@ -194,7 +180,6 @@ async function findByDestination(email) {
   console.log(`\nTotal: ${aliases.length} aliases`);
 }
 
-/** Create a new alias row in the API. */
 async function createAlias(address, forwardTo, notes) {
   await request("/aliases", {
     method: "POST",
@@ -202,14 +187,12 @@ async function createAlias(address, forwardTo, notes) {
       address,
       forward_to: forwardTo,
       notes: notes || undefined,
-      // allow_plus omitted → API will use default (usually 1/true).
     }),
   });
 
   console.log(`✓ Created alias: ${address} → ${forwardTo}`);
 }
 
-/** Delete an alias by its address. */
 async function deleteAlias(address) {
   await request(`/aliases/${encodeURIComponent(address)}`, {
     method: "DELETE",
@@ -218,7 +201,6 @@ async function deleteAlias(address) {
   console.log(`✓ Deleted alias: ${address}`);
 }
 
-/** Show detailed information for a single alias. */
 async function inspectAlias(address) {
   const alias = await request(`/aliases/${encodeURIComponent(address)}`);
 
@@ -227,12 +209,10 @@ async function inspectAlias(address) {
     return;
   }
 
-  const date = alias.created_at
-    ? new Date(alias.created_at * 1000)
-    : null;
+  const date = alias.created_at ? new Date(alias.created_at * 1000) : null;
 
   console.log(`\nAlias: ${alias.address}`);
-  console.log("─".repeat(80));
+  console.log("-".repeat(80));
   console.log(`Forward to: ${alias.forward_to}`);
   console.log(`allow_plus: ${alias.allow_plus ? "true" : "false"}`);
   if (alias.notes) {
@@ -243,13 +223,6 @@ async function inspectAlias(address) {
   }
 }
 
-/**
- * Update an alias.
- * Supports flag-style arguments:
- *   --forward-to=<email>
- *   --allow-plus=<true|false|1|0>
- *   --notes=<text>
- */
 async function updateAlias(address, flagArgs) {
   const payload = {};
 
@@ -280,10 +253,6 @@ async function updateAlias(address, flagArgs) {
   console.log(`✓ Updated alias: ${address}`);
 }
 
-/**
- * Fetch and print recent email_logs entries.
- * Uses GET /logs?limit=N from the API.
- */
 async function showLogs(limitArg) {
   const limit = Number.parseInt(limitArg || "20", 10);
   const safeLimit = Number.isFinite(limit) && limit > 0 ? limit : 20;
@@ -298,9 +267,7 @@ async function showLogs(limitArg) {
     const ts = entry.ts ? new Date(entry.ts * 1000) : null;
     const when = ts ? ts.toLocaleString() : "(no time)";
     console.log(
-      `${when} | ${entry.from_addr || "unknown"} → ${
-        entry.to_addr || "unknown"
-      }`
+      `${when} | ${entry.from_addr || "unknown"} → ${entry.to_addr || "unknown"}`
     );
     console.log(`  result: ${entry.result || "unknown"}`);
     if (entry.route || entry.dest_addr || entry.base_addr) {
@@ -322,49 +289,24 @@ async function showLogs(limitArg) {
   console.log(`Total: ${logs.length} log entries`);
 }
 
-/**
- * ────────────────────────────────────────────────────────────────
- * Developer helpers: preflight / deploy-all
- * ────────────────────────────────────────────────────────────────
- *
- * These assume a Mailhop project layout like:
- *
- *   MAILHOP_ROOT/
- *     workers/
- *       api/
- *         wrangler.local.jsonc
- *       email/
- *         wrangler.local.jsonc
- *
- * MAILHOP_ROOT defaults to the current working directory, but you can
- * override it in your shell:
- *
- *   export MAILHOP_ROOT=~/proj/mailhop
- */
+/// ────────────────────────────────────────────────────────────────
+/// Developer helpers: preflight / deploy-all
+/// ────────────────────────────────────────────────────────────────
 
-/**
- * preflight()
- * -----------
- * For each worker (api/email):
- *  - checks that wrangler.local.jsonc exists
- *  - prints any detected D1 database_id
- *  - prints DOMAIN value if present
- */
 async function preflight() {
   console.log("🧪 Mailhop preflight check\n");
   console.log(`Project root: ${MAILHOP_ROOT}\n`);
 
-  const workers = ["api", "email"];
+  const { apiDir, emailDir } = await assertWorkerRoot();
+  const workers = [
+    { name: "api", dir: apiDir },
+    { name: "email", dir: emailDir },
+  ];
 
   for (const svc of workers) {
-    const cfgPath = path.join(
-      MAILHOP_ROOT,
-      "workers",
-      svc,
-      "wrangler.local.jsonc"
-    );
+    const cfgPath = path.join(svc.dir, "wrangler.local.jsonc");
 
-    console.log(`🔍 Checking ${svc} worker config…`);
+    console.log(`🔍 Checking ${svc.name} worker config…`);
 
     try {
       await fs.access(cfgPath);
@@ -375,65 +317,38 @@ async function preflight() {
 
     const content = await fs.readFile(cfgPath, "utf8");
 
-    const dbMatch = content.match(
-      /"database_id"\s*:\s*"([a-f0-9-]+)"/i
-    );
-    const domainMatch = content.match(
-      /"DOMAIN"\s*:\s*"([^"]+)"/
-    );
+    const dbMatch = content.match(/"database_id"\s*:\s*"([a-f0-9-]+)"/i);
+    const domainMatch = content.match(/"DOMAIN"\s*:\s*"([^"]+)"/);
 
     console.log(`  ✅ Found: ${cfgPath}`);
-    console.log(
-      `  🗄️  D1 database id: ${dbMatch ? dbMatch[1] : "MISSING"}`
-    );
-    console.log(
-      `  🌐 DOMAIN: ${domainMatch ? domainMatch[1] : "not set"}`
-    );
+    console.log(`  🗄️  D1 database id: ${dbMatch ? dbMatch[1] : "MISSING"}`);
+    console.log(`  🌐 DOMAIN: ${domainMatch ? domainMatch[1] : "not set"}`);
     console.log();
   }
 
-  console.log(
-    "✅ Preflight complete. Fix any missing configs or values before deploying."
-  );
+  console.log("✅ Preflight complete. Fix any missing configs or values before deploying.");
 }
 
-/**
- * deployAll()
- * -----------
- * Deploys both API and Email workers using their local wrangler.local.jsonc:
- *
- *   cd workers/api   && wrangler deploy --config wrangler.local.jsonc
- *   cd workers/email && wrangler deploy --config wrangler.local.jsonc
- *
- * This function NEVER touches secrets; it just runs wrangler with your
- * existing local configuration.
- */
 async function deployAll() {
   console.log("🚀 Deploying Mailhop workers…");
 
-  const apiDir = path.join(MAILHOP_ROOT, "workers", "api");
-  const emailDir = path.join(MAILHOP_ROOT, "workers", "email");
+  const { apiDir, emailDir } = await assertWorkerRoot();
 
-  // Deploy API worker
-  await runShellCommand(
-    `cd "${apiDir}" && wrangler deploy --config wrangler.local.jsonc`
-  );
+  await runCommand("wrangler", ["deploy", "--config", "wrangler.local.jsonc"], {
+    cwd: apiDir,
+  });
 
-  // Deploy Email worker
-  await runShellCommand(
-    `cd "${emailDir}" && wrangler deploy --config wrangler.local.jsonc`
-  );
+  await runCommand("wrangler", ["deploy", "--config", "wrangler.local.jsonc"], {
+    cwd: emailDir,
+  });
 
   console.log("\n🎉 All workers deployed successfully.");
 }
 
-/**
- * ────────────────────────────────────────────────────────────────
- * Help text and CLI entrypoint
- * ────────────────────────────────────────────────────────────────
- */
+/// ────────────────────────────────────────────────────────────────
+/// Help text and CLI entrypoint
+/// ────────────────────────────────────────────────────────────────
 
-/** Print usage info and list all available commands. */
 function showHelp() {
   console.log("mailhop - Email alias management + developer helpers\n");
   console.log("Usage:");
@@ -465,20 +380,14 @@ function showHelp() {
   console.log("      Check local worker configs under MAILHOP_ROOT (or current dir).");
   console.log();
   console.log("  mailhop deploy-all");
-  console.log("      Deploy both API and Email workers via wrangler using wrangler.local.jsonc.");
+  console.log("      Deploy both workers via wrangler using wrangler.local.jsonc.");
   console.log();
   console.log("Environment variables:");
   console.log(`  MAILHOP_API_URL     API base URL (default: ${API_URL})`);
-  console.log("  MAILHOP_API_TOKEN   API Bearer token (must match Worker MAILHOP_API_KEY, if set)");
+  console.log("  MAILHOP_API_TOKEN   API Bearer token (admin or read-only)");
   console.log(`  MAILHOP_ROOT        Project root for preflight/deploy-all (default: ${MAILHOP_ROOT})`);
 }
 
-/**
- * Main entrypoint:
- * - Parses process.argv to determine the command.
- * - Dispatches to the appropriate handler.
- * - Catches and prints errors in a friendly way.
- */
 async function main() {
   const [, , command, ...args] = process.argv;
 
@@ -518,9 +427,7 @@ async function main() {
 
       case "update":
         if (!args[0]) {
-          throw new Error(
-            "Usage: mailhop update <alias> [--forward-to=] [--allow-plus=] [--notes=]"
-          );
+          throw new Error("Usage: mailhop update <alias> [--forward-to=] [--allow-plus=] [--notes=]");
         }
         await updateAlias(args[0], args.slice(1));
         break;
@@ -540,19 +447,14 @@ async function main() {
       case "help":
       case "--help":
       case "-h":
-      case undefined:
-        showHelp();
-        break;
-
       default:
         showHelp();
-        throw new Error(`Unknown command: ${command}`);
+        break;
     }
-  } catch (error) {
-    console.error("\nError:", error.message);
-    process.exit(1);
+  } catch (err) {
+    console.error(`\nError: ${err.message || err}`);
+    process.exitCode = 1;
   }
 }
 
-// Run the CLI.
 main();
